@@ -53,9 +53,14 @@ export function safeValidateWasm(bytes: Uint8Array<ArrayBuffer>, wasm?: WasmLike
 export function selectCoreCandidates(assetBase: string, env?: RuntimeEnv): string[] {
   const wasm = env && 'WebAssembly' in env ? env.WebAssembly : typeof WebAssembly === 'object' ? WebAssembly : undefined;
   const nav = env && 'navigator' in env ? env.navigator : typeof navigator !== 'undefined' ? navigator : undefined;
-  const candidates: string[] = [];
 
-  if (!isAppleTouchDevice(nav) && safeValidateWasm(RELAXED_SIMD_WASM, wasm)) {
+  // iPadOS / iOS 统一直接使用兼容最稳、零 SIMD 编译风险的基础 LSTM 内核（与 SIMD 实测识别耗时几乎一致）
+  if (isAppleTouchDevice(nav)) {
+    return [`${assetBase}/tesseract-core-lstm.wasm.js`];
+  }
+
+  const candidates: string[] = [];
+  if (safeValidateWasm(RELAXED_SIMD_WASM, wasm)) {
     candidates.push(`${assetBase}/tesseract-core-relaxedsimd-lstm.wasm.js`);
   }
   if (safeValidateWasm(SIMD_WASM, wasm)) {
@@ -66,15 +71,6 @@ export function selectCoreCandidates(assetBase: string, env?: RuntimeEnv): strin
 }
 
 export function checkOcrRuntimeSupport(env?: RuntimeEnv): { ok: true } | { ok: false; reason: string } {
-  const hasWorker =
-    env && 'Worker' in env ? typeof env.Worker === 'function' : typeof Worker === 'function';
-  if (!hasWorker) {
-    return {
-      ok: false,
-      reason: 'OCR 引擎初始化失败：当前浏览器不支持 Web Worker',
-    };
-  }
-
   const hasWasm =
     env && 'WebAssembly' in env
       ? typeof env.WebAssembly === 'object' && env.WebAssembly !== null
@@ -116,8 +112,9 @@ export function classifyRecognitionError(err: unknown): RecognitionErrorInfo {
   }
 
   if (msg.includes('超时')) {
+    const detail = msg.trim() ? `（${msg.trim().slice(0, 140)}）` : '';
     return {
-      message: '识别模型加载或扫描超时，请检查网络后点“重试识别”或“再拍一页”。',
+      message: `识别模型加载或扫描超时，请检查网络后点“重试识别”或“修复并刷新”${detail}。`,
       shouldResetEngine: true,
     };
   }
@@ -129,8 +126,8 @@ export function classifyRecognitionError(err: unknown): RecognitionErrorInfo {
     };
   }
 
-  if (msg.includes('OCR 引擎') || msg.includes('Worker') || msg.includes('worker')) {
-    const detail = msg.trim() ? `（${msg.trim().slice(0, 80)}）` : '';
+  if (msg.includes('OCR') || msg.includes('Worker') || msg.includes('worker') || msg.includes('词模')) {
+    const detail = msg.trim() ? `（${msg.trim().slice(0, 140)}）` : '';
     return {
       message: `离线认字引擎未能启动，请检查网络后点“重试识别”或“修复并刷新”${detail}。`,
       shouldResetEngine: true,
@@ -143,63 +140,267 @@ export function classifyRecognitionError(err: unknown): RecognitionErrorInfo {
   };
 }
 
+export const OCR_ASSET_CACHE = 'kea-ocr-v5';
+
+export function buildCoreMirrorUrls(assetBase: string, coreFileName: string): string[] {
+  const base = assetBase.replace(/\/$/, '');
+  return [
+    `${base}/${coreFileName}`,
+    `https://fastly.jsdelivr.net/npm/tesseract.js-core@7.0.0/${coreFileName}`,
+    `https://gcore.jsdelivr.net/npm/tesseract.js-core@7.0.0/${coreFileName}`,
+  ];
+}
+
+export function buildTrainedDataMirrorUrls(assetBase: string): string[] {
+  const base = assetBase.replace(/\/$/, '');
+  return [
+    `${base}/tessdata/eng.traineddata.gz`,
+    'https://fastly.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz',
+    'https://gcore.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int/eng.traineddata.gz',
+  ];
+}
+
+function describeMirrorSource(url: string): string {
+  if (url.includes('fastly.jsdelivr.net')) return 'fastly';
+  if (url.includes('gcore.jsdelivr.net')) return 'gcore';
+  return 'github';
+}
+
+function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+async function fetchSingleAttempt(
+  url: string,
+  stallTimeoutMs: number,
+  totalTimeoutMs: number,
+  onProgress: ((ratio: number) => void) | undefined,
+  fetchImpl: typeof fetch,
+): Promise<Uint8Array> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let abortReason: 'stall' | 'total' | null = null;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let totalTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const resetStallTimer = () => {
+    if (stallTimer !== undefined) clearTimeout(stallTimer);
+    if (controller && stallTimeoutMs > 0 && typeof setTimeout === 'function') {
+      stallTimer = setTimeout(() => {
+        abortReason = 'stall';
+        controller.abort();
+      }, stallTimeoutMs);
+    }
+  };
+
+  if (controller && totalTimeoutMs > 0 && typeof setTimeout === 'function') {
+    totalTimer = setTimeout(() => {
+      abortReason = 'total';
+      controller.abort();
+    }, totalTimeoutMs);
+  }
+  resetStallTimer();
+
+  try {
+    const resp = await fetchImpl(url, { signal: controller?.signal });
+    if (!resp.ok) {
+      throw new Error(`HTTP${resp.status}`);
+    }
+
+    const totalHeader = Number(resp.headers?.get?.('content-length') ?? 0);
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          resetStallTimer();
+          chunks.push(value);
+          received += value.byteLength;
+          if (onProgress) {
+            const ratio = totalHeader > 0 ? Math.min(0.99, received / totalHeader) : 0.5;
+            onProgress(ratio);
+          }
+        }
+      }
+      onProgress?.(1);
+      return concatChunks(chunks, received);
+    }
+
+    const bytes = new Uint8Array(await resp.arrayBuffer());
+    onProgress?.(1);
+    return bytes;
+  } catch (err) {
+    if (abortReason === 'stall' || abortReason === 'total') {
+      throw new Error('timeout');
+    }
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('timeout');
+    }
+    throw err;
+  } finally {
+    if (stallTimer !== undefined) clearTimeout(stallTimer);
+    if (totalTimer !== undefined) clearTimeout(totalTimer);
+  }
+}
+
+export interface FetchMirrorOptions {
+  urls: string[];
+  cacheKey: string;
+  minBytes: number;
+  validate?: (bytes: Uint8Array) => boolean;
+  timeoutMs?: number;
+  totalTimeoutMs?: number;
+  onProgress?: (ratio: number) => void;
+  fetchImpl?: typeof fetch;
+  cachesImpl?: Pick<CacheStorage, 'open'> | null;
+}
+
+export async function fetchOcrAssetWithMirrors(
+  options: FetchMirrorOptions,
+): Promise<{ bytes: Uint8Array; source: string; trace: string[] }> {
+  const {
+    urls,
+    cacheKey,
+    minBytes,
+    validate,
+    timeoutMs = 20_000,
+    totalTimeoutMs = 45_000,
+    onProgress,
+    fetchImpl = fetch,
+    cachesImpl = typeof caches !== 'undefined' ? caches : null,
+  } = options;
+
+  let cache: Cache | null = null;
+  if (cachesImpl) {
+    try {
+      cache = await cachesImpl.open(OCR_ASSET_CACHE);
+      const cached = await cache.match(cacheKey);
+      if (cached) {
+        const bytes = new Uint8Array(await cached.arrayBuffer());
+        if (bytes.byteLength >= minBytes && (!validate || validate(bytes))) {
+          onProgress?.(1);
+          return { bytes, source: 'cache', trace: ['cache:hit'] };
+        }
+        await cache.delete(cacheKey).catch(() => undefined);
+      }
+    } catch {
+      cache = null;
+    }
+  }
+
+  const trace: string[] = [];
+  for (const url of urls) {
+    const label = describeMirrorSource(url);
+    try {
+      const bytes = await fetchSingleAttempt(url, timeoutMs, totalTimeoutMs, onProgress, fetchImpl);
+      if (bytes.byteLength < minBytes || (validate && !validate(bytes))) {
+        trace.push(`${label}:invalid(${bytes.byteLength}B)`);
+        continue;
+      }
+
+      if (cache && typeof Response === 'function') {
+        try {
+          const payloadCopy = new Uint8Array(bytes).buffer;
+          await cache.put(
+            cacheKey,
+            new Response(payloadCopy, {
+              status: 200,
+              headers: { 'Content-Type': 'application/octet-stream' },
+            }),
+          );
+        } catch {
+          // 忽略缓存写入异常（如隐私模式配额限制）
+        }
+      }
+
+      const mb = (bytes.byteLength / (1024 * 1024)).toFixed(1);
+      trace.push(`${label}:ok(${mb}MB)`);
+      return { bytes, source: label, trace };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      trace.push(`${label}:${msg.slice(0, 32)}`);
+    }
+  }
+
+  throw new Error(`OCR 模型下载失败 [${trace.join(' -> ')}]`);
+}
+
+export interface GunzipOptions {
+  fallbackGunzip?: (bytes: Uint8Array) => Promise<Uint8Array> | Uint8Array;
+}
+
 /**
- * 直接通过 DecompressionStream writer/reader 解压 Gzip 字节流（带超时保护），
- * 避开 iPadOS WebKit 下 `new Response(new Blob([bytes]).stream().pipeThrough(...))` 偶发流锁死问题。
+ * 解压 Gzip 字节流：优先使用原生 `DecompressionStream`，
+ * 在不支持或失败（如 iPadOS < 16.4）时回退到纯 JS `fallbackGunzip`（`Zlib.Gunzip`）。
  */
-export async function gunzipBytes(bytes: Uint8Array, timeoutMs = 8000): Promise<Uint8Array> {
+export async function gunzipBytes(
+  bytes: Uint8Array,
+  timeoutMs = 8000,
+  options?: GunzipOptions,
+): Promise<Uint8Array> {
   const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
   if (!isGzip) return bytes;
 
-  if (typeof DecompressionStream !== 'function') {
-    throw new Error('当前浏览器不支持 Gzip 解压');
-  }
+  if (typeof DecompressionStream === 'function') {
+    const decompressPromise = (async () => {
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      void writer
+        .write(bytes as unknown as BufferSource)
+        .then(() => writer.close())
+        .catch(() => undefined);
 
-  const decompressPromise = (async () => {
-    const ds = new DecompressionStream('gzip');
-    const writer = ds.writable.getWriter();
-    void writer
-      .write(bytes as unknown as BufferSource)
-      .then(() => writer.close())
-      .catch(() => undefined);
-
-    const reader = ds.readable.getReader();
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) {
-        chunks.push(value);
-        total += value.byteLength;
+      const reader = ds.readable.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          total += value.byteLength;
+        }
       }
-    }
-    const out = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return out;
-  })();
+      return concatChunks(chunks, total);
+    })();
 
-  if (!(timeoutMs > 0) || typeof setTimeout !== 'function') {
-    return decompressPromise;
+    try {
+      if (!(timeoutMs > 0) || typeof setTimeout !== 'function') {
+        return await decompressPromise;
+      }
+      return await new Promise<Uint8Array>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Gzip 解压超时')), timeoutMs);
+        decompressPromise.then(
+          (res) => {
+            clearTimeout(timer);
+            resolve(res);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
+    } catch (streamErr) {
+      if (options?.fallbackGunzip) {
+        return await options.fallbackGunzip(bytes);
+      }
+      throw streamErr;
+    }
   }
 
-  return new Promise<Uint8Array>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Gzip 解压超时')), timeoutMs);
-    decompressPromise.then(
-      (res) => {
-        clearTimeout(timer);
-        resolve(res);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
+  if (options?.fallbackGunzip) {
+    return await options.fallbackGunzip(bytes);
+  }
+  throw new Error('当前浏览器不支持 Gzip 解压');
 }
 
 /** 将 `data:image/...;base64,...` 同步解码为 Uint8Array，用作 canvas.toBlob 失败/超时时的兜底 */

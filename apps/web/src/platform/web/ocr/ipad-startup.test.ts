@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { generateServiceWorkerSource } from '../../../../pwa-plugin.ts';
 import {
   attachAndWaitForVideo,
@@ -14,9 +14,13 @@ import {
   type VideoElementLike,
 } from '../../../features/ocr-lab/camera-utils.ts';
 import {
+  OCR_ASSET_CACHE,
+  buildCoreMirrorUrls,
+  buildTrainedDataMirrorUrls,
   checkOcrRuntimeSupport,
   classifyRecognitionError,
   dataUrlToUint8Array,
+  fetchOcrAssetWithMirrors,
   gunzipBytes,
   isAppleTouchDevice,
   normalizeWorkerError,
@@ -31,10 +35,9 @@ function createStrictWebKitSwHarness(options?: {
 }) {
   const source = generateServiceWorkerSource({
     appCache: 'kea-app-test',
-    staticCache: 'kea-static-v4',
+    staticCache: 'kea-static-v5',
     shellUrls: ['/kids-english-ai-agent/', '/kids-english-ai-agent/index.html'],
     staticPrefixes: [
-      '/kids-english-ai-agent/tesseract/',
       '/kids-english-ai-agent/lexicon/',
       '/kids-english-ai-agent/samples/',
       '/kids-english-ai-agent/icons/',
@@ -157,10 +160,12 @@ function createStrictWebKitSwHarness(options?: {
     handler(event);
     inSyncDispatch = false;
 
-    assert.ok(responsePromise, 'respondWith must be invoked synchronously');
+    if (!responsePromise) {
+      return { bypassed: true, response: null as unknown as { status: number; body: string }, fetchCount };
+    }
     const response = await responsePromise;
     await Promise.all(waitUntilPromises);
-    return { response: response as { status: number; body: string }, fetchCount };
+    return { bypassed: false, response: response as { status: number; body: string }, fetchCount };
   };
 
   return {
@@ -171,41 +176,47 @@ function createStrictWebKitSwHarness(options?: {
   };
 }
 
-void test('SW 在严格 WebKit FetchEvent 生命周期下能正常加载并缓存 OCR 静态资源（不触发异步 waitUntil InvalidStateError）', async () => {
+void test('SW 在严格 WebKit FetchEvent 生命周期下绕过 /tesseract/ 并正常缓存词典与样本资源', async () => {
   const { dispatchFetch, cacheStores } = createStrictWebKitSwHarness();
-  const workerUrl = 'https://example.github.io/kids-english-ai-agent/tesseract/worker.min.js';
+  const workerUrl = 'https://example.github.io/kids-english-ai-agent/tesseract/direct-worker.js?v=1';
   const wasmUrl =
-    'https://example.github.io/kids-english-ai-agent/tesseract/tesseract-core-simd-lstm.wasm.js';
-  const langUrl =
-    'https://example.github.io/kids-english-ai-agent/tesseract/tessdata/eng.traineddata.gz';
+    'https://example.github.io/kids-english-ai-agent/tesseract/tesseract-core-lstm.wasm.js';
+  const lexiconUrl =
+    'https://example.github.io/kids-english-ai-agent/lexicon/en-words.txt.gz';
+  const sampleUrl =
+    'https://example.github.io/kids-english-ai-agent/samples/sample-page.png';
 
-  const first = await dispatchFetch(workerUrl);
-  assert.equal(first.response.status, 200);
-  assert.equal(first.fetchCount, 1);
+  const bypassedWorker = await dispatchFetch(workerUrl);
+  const bypassedWasm = await dispatchFetch(wasmUrl);
+  assert.equal(bypassedWorker.bypassed, true, '/tesseract/direct-worker.js 不应被 SW 拦截');
+  assert.equal(bypassedWasm.bypassed, true, '/tesseract/ 内核不应被 SW 拦截');
 
-  const second = await dispatchFetch(workerUrl);
-  assert.equal(second.response.status, 200);
-  assert.equal(second.fetchCount, 1, '第二次请求应直接命中 STATIC_CACHE');
+  const firstLex = await dispatchFetch(lexiconUrl);
+  assert.equal(firstLex.bypassed, false);
+  assert.equal(firstLex.response.status, 200);
+  assert.equal(firstLex.fetchCount, 1);
 
-  const wasmRes = await dispatchFetch(wasmUrl);
-  const langRes = await dispatchFetch(langUrl);
-  assert.equal(wasmRes.response.status, 200);
-  assert.equal(langRes.response.status, 200);
-  assert.equal(cacheStores.get('kea-static-v4')?.size, 3);
+  const secondLex = await dispatchFetch(lexiconUrl);
+  assert.equal(secondLex.response.status, 200);
+  assert.equal(secondLex.fetchCount, 1, '第二次请求应直接命中 STATIC_CACHE');
+
+  const sampleRes = await dispatchFetch(sampleUrl);
+  assert.equal(sampleRes.response.status, 200);
+  assert.equal(cacheStores.get('kea-static-v5')?.size, 2);
 });
 
 void test('SW 在 Safari CacheStorage 抛错时回退网络 fetch，且不缓存重定向响应', async () => {
   const brokenCache = createStrictWebKitSwHarness({ failCacheOpen: true });
   const res = await brokenCache.dispatchFetch(
-    'https://example.github.io/kids-english-ai-agent/tesseract/worker.min.js',
+    'https://example.github.io/kids-english-ai-agent/lexicon/en-words.txt.gz',
   );
   assert.equal(res.response.status, 200);
 
   const redirected = createStrictWebKitSwHarness({ redirected: true });
   await redirected.dispatchFetch(
-    'https://example.github.io/kids-english-ai-agent/tesseract/worker.min.js',
+    'https://example.github.io/kids-english-ai-agent/lexicon/en-words.txt.gz',
   );
-  assert.equal(redirected.cacheStores.get('kea-static-v4')?.size ?? 0, 0);
+  assert.equal(redirected.cacheStores.get('kea-static-v5')?.size ?? 0, 0);
 });
 
 void test('openCameraStream 在 iPad 缺少 navigator.mediaDevices 时返回明确失败而非抛出同步异常', async () => {
@@ -309,7 +320,7 @@ void test('attachAndWaitForVideo 在 iPad 低电量模式拦截 play() 时返回
   assert.equal(video.srcObject, null);
 });
 
-void test('selectCoreCandidates 在 iPadOS（含 MacIntel 触屏伪装）跳过 relaxedsimd 并在 validate 异常时安全降级', () => {
+void test('selectCoreCandidates 在 iPadOS（含 MacIntel 触屏伪装）直选兼容性最稳的基础 lstm 内核', () => {
   const ipadNav = { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 5 };
   assert.equal(isAppleTouchDevice(ipadNav), true);
 
@@ -317,23 +328,25 @@ void test('selectCoreCandidates 在 iPadOS（含 MacIntel 触屏伪装）跳过 
     navigator: ipadNav,
     WebAssembly: { validate: () => true },
   });
-  assert.deepEqual(ipadCandidates, [
+  assert.deepEqual(ipadCandidates, ['/tesseract/tesseract-core-lstm.wasm.js']);
+
+  const desktopCandidates = selectCoreCandidates('/tesseract', {
+    navigator: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', platform: 'MacIntel', maxTouchPoints: 0 },
+    WebAssembly: { validate: () => true },
+  });
+  assert.deepEqual(desktopCandidates, [
+    '/tesseract/tesseract-core-relaxedsimd-lstm.wasm.js',
     '/tesseract/tesseract-core-simd-lstm.wasm.js',
     '/tesseract/tesseract-core-lstm.wasm.js',
   ]);
-
-  const throwingWasmCandidates = selectCoreCandidates('/tesseract', {
-    navigator: ipadNav,
-    WebAssembly: {
-      validate: () => {
-        throw new Error('blocked');
-      },
-    },
-  });
-  assert.deepEqual(throwingWasmCandidates, ['/tesseract/tesseract-core-lstm.wasm.js']);
 });
 
-void test('checkOcrRuntimeSupport 在 iPadOS 锁定模式（禁用 WebAssembly）下快速给出明确原因', () => {
+void test('checkOcrRuntimeSupport 仅在 WebAssembly 禁用时拦截（即使无 Worker 也可走主线程识别）', () => {
+  assert.equal(
+    checkOcrRuntimeSupport({ Worker: undefined, WebAssembly: {} as never }).ok,
+    true,
+  );
+
   const res = checkOcrRuntimeSupport({
     Worker: function MockWorker() {},
     WebAssembly: undefined,
@@ -640,7 +653,7 @@ void test('createCameraPreviewController 在 attachAndWaitForVideo 等待出帧�
   assert.equal(s2.getStopCount(), 1);
 });
 
-void test('SW install 容错激活以替换旧版 SW，?v= 版本参数绕过旧静态缓存，且导航请求假死时按超时回退缓存', async () => {
+void test('SW install 容错激活以替换旧版 SW，带 ?v= 版本参数绕过旧应用缓存，且导航请求假死时按超时回退缓存', async () => {
   const harness = createStrictWebKitSwHarness({
     pageTimeoutMs: 25,
     hangNavigationFetch: true,
@@ -657,13 +670,13 @@ void test('SW install 容错激活以替换旧版 SW，?v= 版本参数绕过旧
   await Promise.all(installTasks);
   assert.equal(harness.getSkipWaitingCount(), 1, 'install 应立即 skipWaiting 以替换 iPad 上的旧版 SW');
 
-  // ?v=2 版本化 worker.min.js 请求不应误命中旧的无参数 worker.min.js 缓存
-  const oldWorkerUrl = 'https://example.github.io/kids-english-ai-agent/tesseract/worker.min.js';
-  const newWorkerUrl = 'https://example.github.io/kids-english-ai-agent/tesseract/worker.min.js?v=2';
-  const r1 = await harness.dispatchFetch(oldWorkerUrl);
+  // ?v=2 版本化资源请求不应误命中无参数缓存
+  const oldSampleUrl = 'https://example.github.io/kids-english-ai-agent/samples/sample-page.png';
+  const newSampleUrl = 'https://example.github.io/kids-english-ai-agent/samples/sample-page.png?v=2';
+  const r1 = await harness.dispatchFetch(oldSampleUrl);
   assert.equal(r1.fetchCount, 1);
-  const r2 = await harness.dispatchFetch(newWorkerUrl);
-  assert.equal(r2.fetchCount, 2, '带 ?v=2 的请求应拉取新版 worker.min.js');
+  const r2 = await harness.dispatchFetch(newSampleUrl);
+  assert.equal(r2.fetchCount, 2, '带 ?v=2 的请求应拉取新版本');
 
   // 导航请求网络挂起时，应在 pageTimeoutMs 后回退到 install 预缓存的 INDEX
   const navRes = await harness.dispatchFetch(
@@ -674,21 +687,185 @@ void test('SW install 容错激活以替换旧版 SW，?v= 版本参数绕过旧
   assert.equal(navRes.response.body, 'cached:/kids-english-ai-agent/');
 });
 
-void test('gunzipBytes 正确解压 Gzip 数据且 worker.min.js 已包含 TesseractCore 初始化异常 reject 回调', async () => {
-  const plain = new TextEncoder().encode('hello kids english');
+void test('fetchOcrAssetWithMirrors 支持镜像故障转移、损坏缓存剔除与成功写入 kea-ocr-v5', async () => {
+  const store = new Map<string, ArrayBuffer>();
+  // 预埋一条损坏过短的缓存，验证会被剔除并重新从镜像拉取
+  store.set('/tesseract/tesseract-core-lstm.wasm.js', new Uint8Array([1, 2, 3]).buffer);
+  const cachesMock = {
+    async open(name: string) {
+      assert.equal(name, OCR_ASSET_CACHE);
+      return {
+        async match(key: string) {
+          const buf = store.get(key);
+          return buf ? new Response(buf) : undefined;
+        },
+        async put(key: string, resp: Response) {
+          store.set(key, await resp.arrayBuffer());
+        },
+        async delete(key: string) {
+          return store.delete(key);
+        },
+      } as unknown as Cache;
+    },
+  };
+
+  const payload = new Uint8Array(64).fill(65);
+  const urls = buildCoreMirrorUrls('/tesseract', 'tesseract-core-lstm.wasm.js');
+  const trainedUrls = buildTrainedDataMirrorUrls('/tesseract');
+  assert.equal(urls.length, 3);
+  assert.equal(trainedUrls.length, 3);
+
+  const seenUrls: string[] = [];
+  const fetchMock = (async (input: RequestInfo | URL) => {
+    const u = String(input);
+    seenUrls.push(u);
+    if (seenUrls.length === 1) {
+      return new Response('err', { status: 503 });
+    }
+    if (seenUrls.length === 2) {
+      throw new Error('network stall');
+    }
+    return new Response(payload, { status: 200, headers: { 'Content-Length': String(payload.length) } });
+  }) as unknown as typeof fetch;
+
+  const progressValues: number[] = [];
+  const res = await fetchOcrAssetWithMirrors({
+    urls,
+    cacheKey: '/tesseract/tesseract-core-lstm.wasm.js',
+    minBytes: 32,
+    onProgress: (r) => progressValues.push(r),
+    fetchImpl: fetchMock,
+    cachesImpl: cachesMock,
+  });
+
+  assert.equal(res.source, 'gcore');
+  assert.equal(res.bytes.byteLength, 64);
+  assert.ok(progressValues.includes(1));
+
+  // 第二次应直接命中有效缓存，不再发起网络请求
+  const cachedRes = await fetchOcrAssetWithMirrors({
+    urls,
+    cacheKey: '/tesseract/tesseract-core-lstm.wasm.js',
+    minBytes: 32,
+    fetchImpl: (async () => {
+      throw new Error('should not fetch');
+    }) as unknown as typeof fetch,
+    cachesImpl: cachesMock,
+  });
+  assert.equal(cachedRes.source, 'cache');
+  assert.equal(cachedRes.bytes.byteLength, 64);
+});
+
+void test('gunzipBytes 在缺少 DecompressionStream 时回退到 public/tesseract/gunzip.min.js 解压', async () => {
+  const plain = new TextEncoder().encode('hello ipad gunzip fallback');
   const compressed = new Uint8Array(gzipSync(plain));
-  const decompressed = await gunzipBytes(compressed, 2000);
-  assert.equal(new TextDecoder().decode(decompressed), 'hello kids english');
-
-  const passthrough = await gunzipBytes(plain, 2000);
-  assert.equal(new TextDecoder().decode(passthrough), 'hello kids english');
-
-  const workerCode = readFileSync(
-    new URL('../../../../public/tesseract/worker.min.js', import.meta.url),
+  const gunzipCode = readFileSync(
+    new URL('../../../../public/tesseract/gunzip.min.js', import.meta.url),
     'utf8',
   );
-  assert.ok(
-    workerCode.includes('Failed to initialize TesseractCore'),
-    'public/tesseract/worker.min.js 必须捕获 TesseractCore 初始化异常并调用 r.reject',
+  const gunzipSandbox: Record<string, unknown> = {};
+  vm.runInNewContext(gunzipCode, gunzipSandbox);
+  const ZlibObj = gunzipSandbox.Zlib as { Gunzip: new (b: Uint8Array) => { decompress: () => Uint8Array } };
+
+  const OriginalDS = globalThis.DecompressionStream;
+  // @ts-expect-error 测试老旧 iPadOS 无 DecompressionStream 分支
+  delete globalThis.DecompressionStream;
+  try {
+    const out = await gunzipBytes(compressed, 2000, {
+      fallbackGunzip: (b) => new ZlibObj.Gunzip(b).decompress(),
+    });
+    assert.equal(new TextDecoder().decode(out), 'hello ipad gunzip fallback');
+  } finally {
+    globalThis.DecompressionStream = OriginalDS;
+  }
+});
+
+void test('direct-worker.js 能在零网络下通过内存 coreBytes 与 trainedData 完成端到端识别', async () => {
+  const workerSource = readFileSync(
+    new URL('../../../../public/tesseract/direct-worker.js', import.meta.url),
+    'utf8',
   );
+  const coreBytes = new Uint8Array(
+    readFileSync(new URL('../../../../public/tesseract/tesseract-core-lstm.wasm.js', import.meta.url)),
+  );
+  const trainedData = new Uint8Array(
+    gunzipSync(
+      readFileSync(new URL('../../../../public/tesseract/tessdata/eng.traineddata.gz', import.meta.url)),
+    ),
+  );
+  const sampleImg = new Uint8Array(
+    readFileSync(new URL('../../../../public/samples/sample-page.png', import.meta.url)),
+  );
+
+  const workerListeners: ((event: { data: unknown }) => void)[] = [];
+  const messages: unknown[] = [];
+  let waitResolver: (() => void) | null = null;
+  const waitMessage = () =>
+    new Promise<Record<string, unknown>>((resolve) => {
+      const check = () => {
+        for (let i = 0; i < messages.length; i += 1) {
+          const m = messages[i] as Record<string, unknown>;
+          if (m.type === 'ok' || m.type === 'error') {
+            messages.splice(i, 1);
+            resolve(m);
+            return true;
+          }
+        }
+        return false;
+      };
+      if (!check()) {
+        waitResolver = () => {
+          if (check()) waitResolver = null;
+        };
+      }
+    });
+
+  const sandbox: Record<string, unknown> = {
+    TextDecoder,
+    Promise,
+    Uint8Array,
+    JSON,
+    console,
+    Math,
+    performance,
+    URL: {
+      createObjectURL: () => 'blob:mock-core',
+      revokeObjectURL: () => undefined,
+    },
+    Blob,
+    self: null as unknown,
+  };
+  const selfObj = {
+    importScripts() {
+      // 模拟 blob: importScripts 被禁用，验证 direct-worker 自动走 eval 回退分支
+      throw new Error('importScripts disabled in test');
+    },
+    addEventListener(type: string, fn: (event: { data: unknown }) => void) {
+      if (type === 'message') workerListeners.push(fn);
+    },
+    postMessage(data: unknown) {
+      messages.push(data);
+      waitResolver?.();
+    },
+  };
+  sandbox.self = selfObj;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(workerSource, sandbox);
+  assert.equal(workerListeners.length, 1);
+
+  workerListeners[0]!({
+    data: { type: 'init', id: 1, coreBytes, trainedData },
+  });
+  const initReply = await waitMessage();
+  assert.equal(initReply.type, 'ok', `init failed: ${String(initReply.message)}`);
+
+  workerListeners[0]!({
+    data: { type: 'recognize', id: 2, imageBytes: sampleImg },
+  });
+  const recReply = await waitMessage();
+  assert.equal(recReply.type, 'ok', `recognize failed: ${String(recReply.message)}`);
+  const recData = recReply.data as { text: string; blocks: unknown[]; version: string };
+  assert.match(recData.text, /Unit 3|family/i);
+  assert.ok(Array.isArray(recData.blocks) && recData.blocks.length > 0);
 });

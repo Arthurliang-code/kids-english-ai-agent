@@ -103,7 +103,7 @@ export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }
           if (progress.status === 'recognizing text') {
             setScanLabel(pct > 0 ? `正在认字 ${pct}%…` : '正在认字…');
           } else if (progress.status === 'loading tesseract core') {
-            setScanLabel('首次加载离线识别内核…');
+            setScanLabel(pct > 0 && pct < 100 ? `首次下载识别内核 ${pct}%…` : '首次加载离线识别内核…');
           } else if (progress.status === 'initializing tesseract') {
             setScanLabel('正在初始化识别内核…');
           } else if (progress.status === 'loading language traineddata') {

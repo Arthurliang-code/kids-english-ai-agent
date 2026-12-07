@@ -117,6 +117,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || event.request.method !== 'GET') return;
   if (url.pathname.endsWith('/sw.js')) return;
+  if (url.pathname.includes('/tesseract/')) return;
   const isPage = event.request.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('.html');
   const isStatic = STATIC_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
   let resolveBg;
@@ -190,7 +191,7 @@ self.addEventListener('fetch', (event) => {
 /**
  * 构建结束后写出 sw.js。
  * - 轻量应用壳（HTML / JS / CSS）随版本缓存，秒级完成 install，不抢占首屏与识别带宽；
- * - 模型与词库放在持久缓存桶 kea-static-v4，改代码发版不会触发重新下载十几 MB 的模型。
+ * - 模型与词库放在持久缓存桶 kea-static-v5，`/tesseract/` 由页面多镜像直连下载器自行管理缓存，不经过 SW 拦截。
  */
 export function pwaPlugin(distDir: string): Plugin {
   let base = '/';
@@ -207,12 +208,12 @@ export function pwaPlugin(distDir: string): Plugin {
         .sort();
       const shellFiles = files.filter((file) => !isHeavyStatic(file));
       const shellUrls = [...new Set([base, ...shellFiles.map((file) => `${base}${file}`)])];
-      const staticPrefixes = ['tesseract/', 'lexicon/', 'samples/', 'icons/'].map(
+      const staticPrefixes = ['lexicon/', 'samples/', 'icons/'].map(
         (prefix) => `${base}${prefix}`,
       );
       const indexUrl = `${base}index.html`;
       const appCache = `kea-app-${fnv(shellUrls.join('\n'))}`;
-      const staticCache = 'kea-static-v4';
+      const staticCache = 'kea-static-v5';
       const source = generateServiceWorkerSource({
         appCache,
         staticCache,
