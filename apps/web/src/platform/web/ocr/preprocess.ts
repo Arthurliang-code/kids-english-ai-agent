@@ -22,14 +22,16 @@ export interface PreprocessGeometry {
 export interface PreprocessOutput {
   canvas: HTMLCanvasElement;
   imageBytes?: Uint8Array;
-  width: number;
-  height: number;
+  /** 彩色绘本/多插图页附带的自然灰度图，用于快速互补 PSM 3 扫描 */
+  secondaryImageBytes?: Uint8Array;
   contentBounds: {
     offsetX: number;
     offsetY: number;
     width: number;
     height: number;
   };
+  width: number;
+  height: number;
   /** 输出图有效内容相对原图的比例 */
   scale: number;
   elapsedMs: number;
@@ -397,6 +399,80 @@ export function enhanceImagePixels(
   }
 }
 
+/**
+ * 快速检测是否为色彩丰富/多插图的绘本页（抽样检查高饱和像素占比 > 7%）。
+ * 纯黑白试卷返回 false，零额外耗时；彩色绘本返回 true，触发辅助自然灰度 + PSM 3 互补扫描。
+ */
+export function detectIllustratedPage(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+): boolean {
+  if (width < 32 || height < 32) return false;
+  let total = 0;
+  let saturated = 0;
+  for (let y = 0; y < height; y += 6) {
+    const rowOff = y * width;
+    for (let x = 0; x < width; x += 6) {
+      const idx = (rowOff + x) << 2;
+      const r = pixels[idx]!;
+      const g = pixels[idx + 1]!;
+      const b = pixels[idx + 2]!;
+      const max = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const min = r < g ? (r < b ? r : b) : g < b ? g : b;
+      if (max - min >= 42) saturated += 1;
+      total += 1;
+    }
+  }
+  return total > 0 && saturated / total >= 0.07;
+}
+
+/**
+ * 温和自然灰度化（不做局部反白，保留对话框/插图自然明暗层次），用于绘本互补扫描。
+ */
+export function buildNaturalGrayscalePixels(src: Uint8ClampedArray): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(src.length);
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < src.length; i += 4) {
+    const g = (src[i]! * 77 + src[i + 1]! * 150 + src[i + 2]! * 29) >> 8;
+    out[i] = g;
+    out[i + 1] = g;
+    out[i + 2] = g;
+    out[i + 3] = 255;
+    hist[g] = (hist[g] ?? 0) + 1;
+  }
+
+  const total = src.length >> 2;
+  let acc = 0;
+  let lo = 0;
+  let hi = 255;
+  for (let v = 0; v < 256; v += 1) {
+    acc += hist[v]!;
+    if (acc >= total * 0.01) {
+      lo = v;
+      break;
+    }
+  }
+  acc = 0;
+  for (let v = 0; v < 256; v += 1) {
+    acc += hist[v]!;
+    if (acc >= total * 0.97) {
+      hi = v;
+      break;
+    }
+  }
+  if (hi - lo >= 36 && (lo > 12 || hi < 244)) {
+    const span = hi - lo;
+    for (let i = 0; i < out.length; i += 4) {
+      const m = clampByte(((out[i]! - lo) * 255) / span);
+      out[i] = m;
+      out[i + 1] = m;
+      out[i + 2] = m;
+    }
+  }
+  return out;
+}
+
 export function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -502,13 +578,36 @@ export async function preprocess(
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, geo.padding, geo.padding, geo.contentWidth, geo.contentHeight);
 
+  let secondaryImageBytes: Uint8Array | undefined;
+
   if (config.grayscale) {
     // 仅对内容区域做局部背景归一化，防止白边污染深色反白卡片的边缘估计
     const imageData = ctx.getImageData(geo.padding, geo.padding, geo.contentWidth, geo.contentHeight);
+    const illustrated = detectIllustratedPage(imageData.data, geo.contentWidth, geo.contentHeight);
+    let naturalPixels: Uint8ClampedArray | null = null;
+    if (illustrated) {
+      naturalPixels = buildNaturalGrayscalePixels(imageData.data);
+    }
+
     enhanceImagePixels(imageData.data, geo.contentWidth, geo.contentHeight, {
       upscaled: geo.scale > 1.15,
     });
     ctx.putImageData(imageData, geo.padding, geo.padding);
+
+    if (naturalPixels) {
+      const secCanvas = document.createElement('canvas');
+      secCanvas.width = geo.width;
+      secCanvas.height = geo.height;
+      const secCtx = secCanvas.getContext('2d');
+      if (secCtx) {
+        secCtx.fillStyle = '#ffffff';
+        secCtx.fillRect(0, 0, geo.width, geo.height);
+        const secData = secCtx.createImageData(geo.contentWidth, geo.contentHeight);
+        secData.data.set(naturalPixels);
+        secCtx.putImageData(secData, geo.padding, geo.padding);
+        secondaryImageBytes = await canvasToJpegBytes(secCanvas, 0.94);
+      }
+    }
   }
 
   const imageBytes = await canvasToJpegBytes(canvas, 0.94);
@@ -516,6 +615,7 @@ export async function preprocess(
   return {
     canvas,
     imageBytes,
+    secondaryImageBytes,
     width: geo.width,
     height: geo.height,
     contentBounds: {

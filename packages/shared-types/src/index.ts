@@ -65,6 +65,11 @@ export interface OcrResult {
   engineVersion: string;
   words: OcrWord[];
   lines: OcrLine[];
+  /** 彩色绘本/多插图页的辅助扫描结果（由上层词库校验后按空间重叠融合） */
+  secondaryPass?: {
+    words: OcrWord[];
+    lines: OcrLine[];
+  };
   sentences?: OcrSentence[];
   rawText: string;
   image: { width: number; height: number };

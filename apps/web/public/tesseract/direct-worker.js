@@ -76,12 +76,13 @@ async function handleInit(msg) {
 }
 
 function handleRecognize(msg) {
-  const { id, imageBytes } = msg;
+  const { id, imageBytes, psm } = msg;
   if (!tessModule || !api) {
     throw new Error('Worker OCR session not initialized');
   }
 
   activeJobId = id;
+  api.SetVariable('tessedit_pageseg_mode', psm ? String(psm) : '11');
   tessModule.FS.writeFile('/input', imageBytes);
   try {
     const setRes = api.SetImageFile(1, 0);

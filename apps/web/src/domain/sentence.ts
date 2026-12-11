@@ -106,13 +106,18 @@ function verticalOverlapRatio(a: LineGroup, b: LineGroup): number {
   return overlap / minH;
 }
 
-/** 判断同一视觉行中两段是否有足够的 Y 轴重叠且水平相邻（允许填空下划线的间距） */
+/** 判断同一视觉行中两段是否有足够的 Y 轴重叠、字高接近且水平相邻（避免跨双页书脊或分栏误合） */
 function areOnSameVisualRow(prev: LineGroup, next: LineGroup): boolean {
   if (verticalOverlapRatio(prev, next) < 0.35) return false;
+  const prevH = Math.max(0.008, prev.quad[2].y - prev.quad[0].y);
+  const nextH = Math.max(0.008, next.quad[2].y - next.quad[0].y);
+  if (Math.max(prevH, nextH) / Math.min(prevH, nextH) > 1.38) return false;
+
   const gapRight = next.quad[0].x - prev.quad[1].x;
   const gapLeft = prev.quad[0].x - next.quad[1].x;
   const gapX = Math.max(gapRight, gapLeft);
-  return gapX <= 0.22;
+  const maxGap = Math.min(0.14, Math.max(prevH, nextH) * 4.2);
+  return gapX <= maxGap;
 }
 
 /** 判断一行是否为中文误识出的大写/碎字母乱码行 */
@@ -200,7 +205,7 @@ function cleanRowWords(
     if (/^[a-z]{1,2}[A-Z]{1,3}[.,?!]*$/.test(raw)) {
       continue;
     }
-    if (w.lexiconHit || isWordTrusted(w)) {
+    if (isWordTrusted(w)) {
       out.push(w);
     }
   }
@@ -234,6 +239,21 @@ function shouldMergeWrappedLine(prev: LineGroup, next: LineGroup): boolean {
 
   const leftDiff = Math.abs(next.quad[0].x - prev.quad[0].x);
   if (leftDiff > 0.16) return false;
+
+  // 绘本重复句型（如多行 "I'm wearing a ..." / "My shoe has ..."）以相同句首词或新主语大写开头时，视为独立句不合并
+  const prevFirst = prev.words[0]?.text ?? '';
+  const nextFirst = next.words[0]?.text ?? '';
+  if (prevFirst && nextFirst && prevFirst.toLowerCase() === nextFirst.toLowerCase() && /^[A-Z]/.test(nextFirst)) {
+    return false;
+  }
+  if (
+    verticalGap > prevHeight * 0.45 &&
+    /^(I|I'm|I’m|My|You|He|She|We|They|This|That|It|It's|It’s|There|What|Where|When|Who|How|Please|Let's|Let’s)$/.test(
+      nextFirst,
+    )
+  ) {
+    return false;
+  }
 
   return true;
 }

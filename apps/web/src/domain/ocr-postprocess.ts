@@ -1,4 +1,4 @@
-import type { OcrWord, PixelBox, Quad } from '@kea/shared-types';
+import type { OcrLine, OcrWord, PixelBox, Quad } from '@kea/shared-types';
 import { K12_EXTRA_WORDS, lookupWord } from './lexicon.ts';
 import { slicePixelBox } from './text.ts';
 
@@ -48,9 +48,9 @@ export const CORE_ENGLISH_WORDS: ReadonlySet<string> = new Set([
 
   // 常见名词（家庭、学校、食物、动物、自然、时间、地点、日常）
   'family', 'father', 'mother', 'dad', 'mom', 'mum', 'brother', 'sister', 'parent', 'parents', 'grandma', 'grandpa', 'grandmother', 'grandfather', 'grandparents', 'uncle', 'aunt', 'cousin', 'baby', 'child', 'children', 'boy', 'boys', 'girl', 'girls', 'man', 'men', 'woman', 'women', 'friend', 'friends', 'people', 'person', 'name', 'everyone', 'everybody',
-  'school', 'class', 'classroom', 'teacher', 'teachers', 'student', 'students', 'book', 'books', 'workbook', 'storybook', 'notebook', 'schoolbag', 'bag', 'pen', 'pencil', 'ruler', 'eraser', 'desk', 'chair', 'table', 'board', 'paper', 'picture', 'pictures', 'word', 'words', 'story', 'stories', 'letter', 'homework', 'lesson', 'unit', 'part', 'chapter', 'page', 'question', 'answer', 'test', 'exam', 'music', 'art', 'math', 'maths', 'science', 'english', 'chinese', 'library', 'playground',
-  'apple', 'apples', 'banana', 'bananas', 'orange', 'oranges', 'pear', 'peach', 'grape', 'grapes', 'watermelon', 'strawberry', 'fruit', 'food', 'bread', 'cake', 'rice', 'noodle', 'noodles', 'egg', 'eggs', 'meat', 'chicken', 'fish', 'milk', 'water', 'juice', 'tea', 'coffee', 'soup', 'salad', 'pizza', 'hamburger', 'sandwich', 'candy', 'chocolate', 'ice', 'cream', 'breakfast', 'lunch', 'dinner', 'picnic', 'cup', 'glass', 'bottle', 'bowl', 'plate', 'basket',
-  'animal', 'animals', 'dog', 'dogs', 'cat', 'cats', 'bird', 'birds', 'duck', 'ducks', 'pig', 'cow', 'sheep', 'horse', 'rabbit', 'rabbits', 'mouse', 'mice', 'monkey', 'monkeys', 'panda', 'pandas', 'tiger', 'tigers', 'lion', 'lions', 'bear', 'bears', 'elephant', 'elephants', 'giraffe', 'zebra', 'zebras', 'frog', 'frogs', 'whale', 'whales', 'dolphin', 'dolphins', 'bee', 'butterfly', 'zoo', 'farm', 'forest', 'sea', 'ocean', 'river', 'lake', 'mountain', 'hill', 'park', 'garden', 'tree', 'trees', 'flower', 'flowers', 'leaf', 'leaves', 'grass', 'sun', 'moon', 'star', 'stars', 'sky', 'cloud', 'rain', 'snow', 'wind', 'weather', 'season', 'seasons', 'spring', 'summer', 'autumn', 'fall', 'winter', 'wave', 'waves',
+  'school', 'class', 'classroom', 'teacher', 'teachers', 'student', 'students', 'book', 'books', 'workbook', 'storybook', 'notebook', 'schoolbag', 'bag', 'pen', 'pencil', 'ruler', 'eraser', 'desk', 'chair', 'table', 'board', 'paper', 'picture', 'pictures', 'word', 'words', 'story', 'stories', 'letter', 'homework', 'lesson', 'unit', 'review', 'part', 'chapter', 'page', 'question', 'answer', 'test', 'exam', 'music', 'art', 'math', 'maths', 'science', 'english', 'chinese', 'library', 'playground', 'key', 'language', 'objectives', 'graph', 'concept', 'concepts', 'conversation',
+  'apple', 'apples', 'banana', 'bananas', 'orange', 'oranges', 'pear', 'peach', 'grape', 'grapes', 'watermelon', 'strawberry', 'strawberries', 'fruit', 'food', 'bread', 'cake', 'pancake', 'pancakes', 'pie', 'pies', 'rice', 'noodle', 'noodles', 'egg', 'eggs', 'meat', 'chicken', 'fish', 'milk', 'water', 'juice', 'tea', 'coffee', 'soup', 'salad', 'pizza', 'hamburger', 'sandwich', 'candy', 'chocolate', 'ice', 'cream', 'breakfast', 'lunch', 'dinner', 'picnic', 'cup', 'glass', 'bottle', 'bowl', 'plate', 'basket',
+  'animal', 'animals', 'dog', 'dogs', 'cat', 'cats', 'bird', 'birds', 'parrot', 'parrots', 'duck', 'ducks', 'pig', 'cow', 'sheep', 'horse', 'rabbit', 'rabbits', 'mouse', 'mice', 'monkey', 'monkeys', 'panda', 'pandas', 'tiger', 'tigers', 'lion', 'lions', 'bear', 'bears', 'elephant', 'elephants', 'giraffe', 'zebra', 'zebras', 'frog', 'frogs', 'whale', 'whales', 'dolphin', 'dolphins', 'bee', 'butterfly', 'zoo', 'farm', 'forest', 'sea', 'ocean', 'river', 'lake', 'mountain', 'hill', 'park', 'garden', 'tree', 'trees', 'flower', 'flowers', 'leaf', 'leaves', 'grass', 'sun', 'moon', 'star', 'stars', 'sky', 'cloud', 'rain', 'snow', 'wind', 'weather', 'season', 'seasons', 'spring', 'summer', 'autumn', 'fall', 'winter', 'wave', 'waves',
   'time', 'day', 'days', 'week', 'weeks', 'month', 'months', 'year', 'years', 'morning', 'afternoon', 'evening', 'night', 'today', 'tomorrow', 'yesterday', 'birthday', 'holiday', 'weekend', 'clock', 'hour', 'minute', 'second',
   'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
   'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
@@ -59,8 +59,9 @@ export const CORE_ENGLISH_WORDS: ReadonlySet<string> = new Set([
   'bus', 'car', 'bike', 'bicycle', 'train', 'plane', 'ship', 'boat', 'subway', 'taxi', 'truck',
   'football', 'basketball', 'volleyball', 'baseball', 'tennis', 'ping-pong', 'game', 'games', 'sport', 'sports', 'song', 'songs', 'piano', 'guitar', 'violin', 'drum', 'ball', 'toy', 'toys', 'kite', 'doll', 'gift', 'card', 'photo',
   'head', 'face', 'eye', 'eyes', 'ear', 'ears', 'nose', 'mouth', 'tooth', 'teeth', 'hair', 'hand', 'hands', 'arm', 'arms', 'leg', 'legs', 'foot', 'feet', 'body', 'heart',
-  'shirt', 't-shirt', 'dress', 'skirt', 'coat', 'jacket', 'sweater', 'pants', 'trousers', 'shorts', 'shoe', 'shoes', 'sock', 'socks', 'hat', 'cap', 'glasses',
-  'doctor', 'nurse', 'driver', 'farmer', 'worker', 'cook', 'singer', 'dancer', 'player', 'writer', 'policeman', 'pilot',
+  'clothes', 'shirt', 't-shirt', 'dress', 'skirt', 'coat', 'jacket', 'raincoat', 'sweater', 'pants', 'trousers', 'shorts', 'belt', 'shoe', 'shoes', 'boot', 'boots', 'sock', 'socks', 'hat', 'cap', 'crown', 'mittens', 'glasses', 'sunglasses', 'shoelaces', 'buckle', 'velcro', 'zipper', 'button',
+  'camera', 'photo', 'photograph', 'photographs', 'pass', 'sort', 'classify', 'describe', 'polite', 'pam',
+  'doctor', 'nurse', 'driver', 'farmer', 'worker', 'cook', 'chef', "chef's", 'singer', 'dancer', 'player', 'writer', 'policeman', 'pilot',
 
   // 常见形容词、副词、数词
   'good', 'better', 'best', 'bad', 'worse', 'worst', 'big', 'bigger', 'biggest', 'small', 'smaller', 'smallest', 'little', 'large', 'larger', 'largest',
@@ -81,12 +82,40 @@ const SPLIT_ANCHOR_WORDS = new Set([
   'where', 'why', 'old', 'new', 'big', 'good', 'have', 'has', 'had', 'this', 'that',
 ]);
 
+/** 漏掉撇号的常见缩写还原（仅在原词未命中词库时使用） */
+const MISSING_APOSTROPHE_CONTRACTIONS: Record<string, string> = {
+  youre: "you're",
+  dont: "don't",
+  doesnt: "doesn't",
+  didnt: "didn't",
+  cant: "can't",
+  wont: "won't",
+  isnt: "isn't",
+  arent: "aren't",
+  wasnt: "wasn't",
+  werent: "weren't",
+  havent: "haven't",
+  hasnt: "hasn't",
+  hadnt: "hadn't",
+  couldnt: "couldn't",
+  wouldnt: "wouldn't",
+  shouldnt: "shouldn't",
+  thats: "that's",
+  whats: "what's",
+  wheres: "where's",
+  whos: "who's",
+  theres: "there's",
+  theyre: "they're",
+  oclock: "o'clock",
+};
+
 /** 特殊字体 / 扫描常见的单步视觉形近替换对 */
 const VISUAL_SUB_RULES: readonly [RegExp, string][] = [
   [/rn/g, 'm'],
   [/cl/g, 'd'],
   [/vv/g, 'w'],
   [/ii/g, 'u'],
+  [/^n/g, 'w'],
   [/l/g, 't'],
   [/t/g, 'l'],
   [/i/g, 'l'],
@@ -99,13 +128,18 @@ const VISUAL_SUB_RULES: readonly [RegExp, string][] = [
   [/e/g, 'c'],
   [/o/g, 'c'],
   [/c/g, 'o'],
+  [/o/g, 'e'],
   [/o/g, 'a'],
   [/a/g, 'o'],
   [/u/g, 'a'],
   [/m/g, 'w'],
   [/w/g, 'm'],
   [/r/g, 'n'],
+  [/t/g, 'r'],
 ];
+
+const ARTICLE_A_PREDECESSORS =
+  /^(wearing|wear|have|has|had|is|was|are|in|on|at|with|like|eat|make|made|see|saw|read|play|buy|bought|got|for|of|to|find|found|draw|pass)$/i;
 
 const SINGLE_MISSING_LEADING_CHARS = ['t', 'l', 'i', 'f', 's', 'b', 'c', 'h', 'w'];
 
@@ -151,6 +185,12 @@ export function repairVisualConfusableWord(
   if (isLikelyGibberishForRepair(text, confidence)) return null;
 
   const lower = text.toLowerCase().replace(/[’‘`]/g, "'");
+
+  // 0. 漏撇号的常见缩写（如 Youre -> You're, dont -> don't, doesnt -> doesn't）
+  const missingApostrophe = MISSING_APOSTROPHE_CONTRACTIONS[lower];
+  if (missingApostrophe) {
+    return matchCase(text, missingApostrophe);
+  }
 
   // 1. 针对整词内单位置应用视觉形近替换（例如 Lel's -> Let's, vater -> water, tne -> the, corne -> come）
   const hits = new Set<string>();
@@ -213,12 +253,26 @@ export function splitMergedOcrWord(
   lexicon: Set<string> | null,
 ): [string, string] | null {
   if (!lexicon) return null;
-  if (text.length < 4 || text.length > 22) return null;
+  if (text.length < 3 || text.length > 22) return null;
   if (text.includes("'") || text.includes('’') || text.includes('-')) return null;
   if (lookupWord(lexicon, text)) return null;
   if (isLikelyGibberishForRepair(text, confidence)) return null;
 
   const lower = text.toLowerCase();
+
+  // 3 字母特例：仅允许高频 2 字母词 + a（如 isa -> is + a, ina -> in + a）或 I + 2 字母高频动词（如 Iam -> I + am）
+  if (lower.length === 3) {
+    const left2 = lower.slice(0, 2);
+    const right1 = lower.slice(2);
+    if (right1 === 'a' && SPLIT_ANCHOR_WORDS.has(left2)) {
+      return [text.slice(0, 2), text.slice(2)];
+    }
+    if (text[0] === 'I' && /^(am|do|go)$/.test(lower.slice(1))) {
+      return ['I', text.slice(1)];
+    }
+    return null;
+  }
+
   let bestPair: [string, string] | null = null;
   let bestScore = 0;
 
@@ -289,11 +343,67 @@ export function bboxToNormalizedQuad(
   ];
 }
 
+function verticalBoxOverlap(a: PixelBox, b: PixelBox): number {
+  const overlap = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+  const minH = Math.max(1, Math.min(a.y1 - a.y0, b.y1 - b.y0));
+  return overlap / minH;
+}
+
+/**
+ * 合并同一视觉行中被书脊弯曲或大号标题拆断的相邻碎片（如 Mak + ke -> Make, We + ating -> Wearing）。
+ * 严格限定：Y 轴重叠足够、水平间距很小、至少一段非核心词，且拼合（或去重接缝字母 / 单步形近修复）后命中核心高频词。
+ */
+function tryJoinBrokenPair(
+  first: OcrWord,
+  second: OcrWord,
+  lexicon: Set<string> | null,
+): string | null {
+  if (first.lineId !== second.lineId && verticalBoxOverlap(first.bbox, second.bbox) < 0.45) {
+    return null;
+  }
+  const h1 = Math.max(1, first.bbox.y1 - first.bbox.y0);
+  const h2 = Math.max(1, second.bbox.y1 - second.bbox.y0);
+  const maxH = Math.max(h1, h2);
+  const minH = Math.min(h1, h2);
+  if (maxH / minH > 1.7) return null;
+
+  const gapX = second.bbox.x0 - first.bbox.x1;
+  if (gapX < -maxH * 0.4 || gapX > maxH * 0.85) return null;
+
+  const a = first.text.toLowerCase();
+  const b = second.text.toLowerCase();
+  if (a.length < 2 || b.length < 2) return null;
+  if (isCoreWord(a) && isCoreWord(b)) return null;
+
+  const candidatesToTry: string[] = [a + b];
+  // 接缝处同一字母被左右重复切入（如 Mak + ke -> Make）
+  if (a[a.length - 1] === b[0]) {
+    candidatesToTry.push(a + b.slice(1));
+  }
+
+  for (const cand of candidatesToTry) {
+    if (isCoreWord(cand)) {
+      return matchCase(first.text, cand);
+    }
+    const repaired = repairVisualConfusableWord(
+      matchCase(first.text, cand),
+      Math.max(first.confidence, second.confidence),
+      lexicon,
+    );
+    if (repaired && isCoreWord(repaired.toLowerCase())) {
+      return repaired;
+    }
+  }
+  return null;
+}
+
 /**
  * 识别后基于词库的综合增强层：
- * 1. 先查词库（含不规则变形/缩写/连字符词）；
- * 2. 未命中词库时，尝试拆分粘连双词（inthe / schoolbagis / goto），同步按比例切分 bbox 与 quad；
- * 3. 若仍未命中，尝试特殊字体视觉形近字纠错（Lel's -> Let's, vater -> water, ime -> time）。
+ * 1. 先检查同行断词合并（Mak + ke -> Make, We + ating -> Wearing）；
+ * 2. 语境恢复冠词（wearing q -> wearing a）；
+ * 3. 查词库（含不规则变形/缩写/连字符词）；
+ * 4. 未命中词库时，尝试拆分粘连双词（inthe / schoolbagis / goto / isa），同步按比例切分 bbox 与 quad；
+ * 5. 若仍未命中，尝试特殊字体视觉形近字纠错（Lel's -> Let's, Nhat -> What, Roview -> Review, Youre -> You're, ime -> time）。
  */
 export function refineOcrWords(
   words: readonly OcrWord[],
@@ -310,10 +420,62 @@ export function refineOcrWords(
     return { id: `${lineId}-w${idx}`, indexInLine: idx };
   };
 
+  const consumedIndices = new Set<number>();
+
   for (let i = 0; i < words.length; i += 1) {
+    if (consumedIndices.has(i)) continue;
     const word = words[i]!;
     const prevWord = out[out.length - 1];
     const prevText = prevWord && prevWord.lineId === word.lineId ? prevWord.text : undefined;
+
+    // 1. 尝试同行（含被 SPARSE_TEXT 拆到相邻行块的同视觉行）断词拼合（Mak + ke -> Make, We + ating -> Wearing）
+    let joinedMatch: { joined: string; partnerIdx: number; partner: OcrWord } | null = null;
+    for (let j = i + 1; j < Math.min(words.length, i + 8); j += 1) {
+      if (consumedIndices.has(j)) continue;
+      const candPartner = words[j]!;
+      const joined = tryJoinBrokenPair(word, candPartner, lexicon);
+      if (joined) {
+        joinedMatch = { joined, partnerIdx: j, partner: candPartner };
+        break;
+      }
+    }
+    if (joinedMatch) {
+      const { joined, partnerIdx, partner } = joinedMatch;
+      consumedIndices.add(partnerIdx);
+      const mergedBox: PixelBox = {
+        x0: Math.min(word.bbox.x0, partner.bbox.x0),
+        y0: Math.min(word.bbox.y0, partner.bbox.y0),
+        x1: Math.max(word.bbox.x1, partner.bbox.x1),
+        y1: Math.max(word.bbox.y1, partner.bbox.y1),
+      };
+      const nextRaw = partner.rawText ?? partner.text;
+      const trailMatch = /([.,?!;:]+)$/.exec(nextRaw);
+      const meta = nextId(word.lineId);
+      out.push({
+        ...word,
+        ...meta,
+        text: joined,
+        rawText: trailMatch?.[1] ? `${joined}${trailMatch[1]}` : joined,
+        confidence: Math.max(word.confidence, partner.confidence),
+        bbox: mergedBox,
+        quad: bboxToNormalizedQuad(mergedBox, imageSize.width, imageSize.height, contentBounds),
+        lexiconHit: true,
+      });
+      continue;
+    }
+
+    // 2. 语境冠词恢复：童书字体的小写 "a" 带铅笔点时常被误识为 "q"（如 I'm wearing q -> a）
+    if (word.text === 'q' && prevText && ARTICLE_A_PREDECESSORS.test(prevText)) {
+      const meta = nextId(word.lineId);
+      out.push({
+        ...word,
+        ...meta,
+        text: 'a',
+        rawText: 'a',
+        lexiconHit: true,
+      });
+      continue;
+    }
 
     if (lookupWord(lexicon, word.text)) {
       const meta = nextId(word.lineId);
@@ -385,4 +547,107 @@ export function refineOcrWords(
   }
 
   return out;
+}
+
+function quadMinOverlap(a: Quad, b: Quad): number {
+  const x0 = Math.max(a[0].x, b[0].x);
+  const y0 = Math.max(a[0].y, b[0].y);
+  const x1 = Math.min(a[2].x, b[2].x);
+  const y1 = Math.min(a[2].y, b[2].y);
+  if (x1 <= x0 || y1 <= y0) return 0;
+  const inter = (x1 - x0) * (y1 - y0);
+  const areaA = Math.max(1e-6, (a[2].x - a[0].x) * (a[2].y - a[0].y));
+  const areaB = Math.max(1e-6, (b[2].x - b[0].x) * (b[2].y - b[0].y));
+  return inter / Math.min(areaA, areaB);
+}
+
+/**
+ * 融合主扫描（局部背景归一化 + PSM 11）与辅助扫描（自然灰度 + PSM 3）：
+ * - 若同一空间位置主扫描未识别出可信词，或辅助扫描给出了显著更高置信度且更完整的词，则采用辅助扫描词；
+ * - 若辅助扫描在全新位置发现了置信度 >= 0.48 的可信英文词（如绘本对话框气泡内句子），直接补入并保留其行信息。
+ */
+export function mergeOcrPasses(
+  primaryWords: readonly OcrWord[],
+  primaryLines: readonly OcrLine[],
+  secondaryWords: readonly OcrWord[],
+  secondaryLines: readonly OcrLine[],
+  isWordTrusted: (word: OcrWord) => boolean,
+): { words: OcrWord[]; lines: OcrLine[] } {
+  if (secondaryWords.length === 0) {
+    return { words: [...primaryWords], lines: [...primaryLines] };
+  }
+
+  const mergedWords = [...primaryWords];
+  const mergedLines = [...primaryLines];
+  const existingLineIds = new Set(primaryLines.map((l) => l.id));
+  const secLineById = new Map(secondaryLines.map((l) => [l.id, l]));
+
+  for (const cand of secondaryWords) {
+    if (!isWordTrusted(cand)) continue;
+
+    let bestIdx = -1;
+    let bestOv = 0;
+    const candLower = cand.text.toLowerCase();
+    const candCx = (cand.quad[0].x + cand.quad[2].x) * 0.5;
+    const candCy = (cand.quad[0].y + cand.quad[2].y) * 0.5;
+
+    for (let i = 0; i < mergedWords.length; i += 1) {
+      const existing = mergedWords[i]!;
+      const ov = quadMinOverlap(existing.quad, cand.quad);
+      if (ov > bestOv) {
+        bestOv = ov;
+        bestIdx = i;
+      }
+      // 同一位置的同名词即使框略有偏移（例如大号标题）也视为重叠，防止双扫描重复出词
+      if (ov < 0.42 && existing.text.toLowerCase() === candLower) {
+        const exCx = (existing.quad[0].x + existing.quad[2].x) * 0.5;
+        const exCy = (existing.quad[0].y + existing.quad[2].y) * 0.5;
+        const tolX = Math.max(0.055, existing.quad[2].x - existing.quad[0].x);
+        const tolY = Math.max(0.04, existing.quad[2].y - existing.quad[0].y);
+        if (Math.abs(exCx - candCx) < tolX && Math.abs(exCy - candCy) < tolY) {
+          bestOv = 0.5;
+          bestIdx = i;
+        }
+      }
+    }
+
+    if (bestOv >= 0.42 && bestIdx >= 0) {
+      const cur = mergedWords[bestIdx]!;
+      const curTrusted = isWordTrusted(cur);
+      const curLower = cur.text.toLowerCase();
+      const candIsCore = isCoreWord(candLower);
+      const curIsCore = isCoreWord(curLower);
+      const candExtendsCur =
+        candLower.length > curLower.length && candLower.includes(curLower) && candIsCore;
+
+      if (
+        !curTrusted ||
+        (candExtendsCur && cand.confidence >= cur.confidence - 0.1) ||
+        (candIsCore && !curIsCore && cand.confidence >= cur.confidence - 0.1) ||
+        (cand.confidence > cur.confidence + 0.12 && cand.text.length >= cur.text.length)
+      ) {
+        mergedWords[bestIdx] = {
+          ...cand,
+          id: cur.id,
+          lineId: cur.lineId,
+          indexInLine: cur.indexInLine,
+        };
+      }
+      continue;
+    }
+
+    // 全新位置补词：要求中等以上置信度，防止从插图里带入伪词
+    if (cand.confidence >= 0.48) {
+      mergedWords.push(cand);
+      if (!existingLineIds.has(cand.lineId)) {
+        const secLine = secLineById.get(cand.lineId);
+        if (secLine) {
+          mergedLines.push(secLine);
+          existingLineIds.add(cand.lineId);
+        }
+      }
+    }
+  }
+
+  return { words: mergedWords, lines: mergedLines };
 }

@@ -1,4 +1,6 @@
 import type { ConfidenceBand, OcrWord } from '@kea/shared-types';
+import { K12_EXTRA_WORDS } from '../../domain/lexicon.ts';
+import { CORE_ENGLISH_WORDS } from '../../domain/ocr-postprocess.ts';
 
 /**
  * 置信度阈值。
@@ -41,8 +43,8 @@ export function isSuspicious(word: OcrWord): boolean {
 }
 
 /**
- * 可教学词：必须命中词库，同时拦截明显由中文笔画/噪点误识出的伪英文词
- * （例如置信度极低 < 0.20、低置信全大写汉字乱码、大小写倒置碎片、低置信生僻双字母）。
+ * 可教学词：必须命中词库，同时拦截明显由中文笔画/绘本插图/铅笔噪点误识出的伪英文词
+ * （极低置信 < 0.20、非 a/A/I 的孤立单字母、低置信全大写汉字块、大小写倒置、低置信非核心生僻词）。
  */
 export function isTrusted(word: OcrWord): boolean {
   if (!word.lexiconHit) return false;
@@ -51,9 +53,11 @@ export function isTrusted(word: OcrWord): boolean {
   const text = word.text;
   const lower = text.toLowerCase();
 
-  // 单字母仅允许 a / I（或高置信选项字母，避免把中文噪点 N/k 当词）
-  if (text.length === 1 && lower !== 'a' && lower !== 'i' && word.confidence < 0.8) {
-    return false;
+  // 单字母仅允许 "a" / "A" / "I"（小写 "i"、孤立 "q"/"X"/"N" 在英文绘本里均为噪点）
+  if (text.length === 1) {
+    if (text !== 'a' && text !== 'A' && text !== 'I') return false;
+    if (word.confidence < 0.42) return false;
+    return true;
   }
 
   // 全大写非缩略词：汉字误识多呈全大写低置信块（真实标题全大写置信通常 >= 0.65）
@@ -66,8 +70,17 @@ export function isTrusted(word: OcrWord): boolean {
     return false;
   }
 
-  // 双字母若不在日常常用双字母词内，要求高置信才放行（屏蔽 wa/fi/ER/EA/RE/TE/Wo 等汉字碎片）
-  if (text.length === 2 && !COMMON_TWO_LETTER_WORDS.has(lower) && word.confidence < 0.78) {
+  // 双字母：不在常用双字母表内的词（如 un/pe/el/wa/fi）需极高置信，常用双字母也需避开插图低置信噪点
+  if (text.length === 2) {
+    if (!COMMON_TWO_LETTER_WORDS.has(lower)) {
+      return word.confidence >= 0.92;
+    }
+    return word.confidence >= 0.35;
+  }
+
+  // 非小学核心高频词（系统大词典里的生僻词，如 Roe/Loo/chives/Thee）在绘本插图里易低置信误触发
+  const isCore = CORE_ENGLISH_WORDS.has(lower) || K12_EXTRA_WORDS.has(lower);
+  if (!isCore && word.confidence < 0.45) {
     return false;
   }
 

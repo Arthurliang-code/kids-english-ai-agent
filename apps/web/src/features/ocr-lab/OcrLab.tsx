@@ -3,7 +3,7 @@ import type { OcrResult, OcrSentence, OcrWord } from '@kea/shared-types';
 import { pretranslatePageBatch } from '../../content/translate';
 import { loadZhDict } from '../../content/zh-dict';
 import { loadLexicon } from '../../domain/lexicon';
-import { refineOcrWords } from '../../domain/ocr-postprocess';
+import { mergeOcrPasses, refineOcrWords } from '../../domain/ocr-postprocess';
 import { buildSentences, findSentenceForWord } from '../../domain/sentence';
 import { isTrusted } from '../../platform/core/classify';
 import type { OcrEngine } from '../../platform/core/types';
@@ -97,7 +97,12 @@ export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }
       setScanLabel('正在启动认字引擎…');
       const engine = (engineRef.current ??= new TesseractEngine());
       const run = await engine.run(
-        { canvas: pre.canvas, imageBytes: pre.imageBytes, contentBounds: pre.contentBounds },
+        {
+          canvas: pre.canvas,
+          imageBytes: pre.imageBytes,
+          secondaryImageBytes: pre.secondaryImageBytes,
+          contentBounds: pre.contentBounds,
+        },
         (progress) => {
           if (id !== runId.current) return;
           const pct = Math.round(progress.progress * 100);
@@ -125,9 +130,19 @@ export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }
       ]);
       if (id !== runId.current) return;
 
-      const words = refineOcrWords(run.result.words, lexicon, run.result.image, pre.contentBounds);
-      const sentences = buildSentences(words, run.result.lines, isTrusted);
-      setResult({ ...run.result, words, sentences });
+      const primaryWords = refineOcrWords(run.result.words, lexicon, run.result.image, pre.contentBounds);
+      const secondaryWords = run.result.secondaryPass
+        ? refineOcrWords(run.result.secondaryPass.words, lexicon, run.result.image, pre.contentBounds)
+        : [];
+      const fused = mergeOcrPasses(
+        primaryWords,
+        run.result.lines,
+        secondaryWords,
+        run.result.secondaryPass?.lines ?? [],
+        isTrusted,
+      );
+      const sentences = buildSentences(fused.words, fused.lines, isTrusted);
+      setResult({ ...run.result, words: fused.words, lines: fused.lines, sentences });
       setStatus('done');
       void loadZhDict();
 

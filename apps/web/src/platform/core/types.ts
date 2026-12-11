@@ -11,6 +11,12 @@ export interface OcrInput {
   canvas: HTMLCanvasElement;
   /** 已编码的轻量 JPEG 字节流，直传 Worker 避免触发默认的无损 PNG 压缩 */
   imageBytes?: Uint8Array;
+  /**
+   * 面向彩色绘本/多插图页的辅助自然灰度字节流。
+   * 当页面检测到丰富插图或强色彩时，引擎会额外执行一次快速 PSM 3 互补扫描，
+   * 捞回对话框气泡与插图旁被单次 SPARSE_TEXT 遗漏的词。
+   */
+  secondaryImageBytes?: Uint8Array;
   /** 预处理加白边后的有效内容区坐标，用于把词框精确映回原图 0–1 归一化坐标 */
   contentBounds?: {
     offsetX: number;

@@ -2,17 +2,23 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import type { OcrWord, PixelBox } from '@kea/shared-types';
+import type { OcrLine, OcrWord, PixelBox } from '@kea/shared-types';
 import { lemmaCandidates, lookupWord } from './lexicon.ts';
 import {
   bboxToNormalizedQuad,
+  mergeOcrPasses,
   refineOcrWords,
   repairVisualConfusableWord,
   splitMergedOcrWord,
 } from './ocr-postprocess.ts';
+import { buildSentences } from './sentence.ts';
 import { normalizeEnglishToken, recoverPronounI, splitRawOcrToken } from './text.ts';
 import { isTrusted } from '../platform/core/classify.ts';
-import { computePreprocessGeometry, enhanceImagePixels } from '../platform/web/ocr/preprocess.ts';
+import {
+  computePreprocessGeometry,
+  detectIllustratedPage,
+  enhanceImagePixels,
+} from '../platform/web/ocr/preprocess.ts';
 
 const lexicon = new Set(
   gunzipSync(
@@ -211,6 +217,115 @@ void test('isTrusted 过滤低置信汉字伪英文词并放行正常英文词�
   assert.equal(isTrusted(mk('TV', 0.88)), true);
   assert.equal(isTrusted(mk('sunny', 0.35)), true);
   assert.equal(isTrusted(mk('I', 0.5)), true);
+
+  // 绘本插图常见伪词噪点（孤立小写 i、非 a/I 单字母 q/X、低置信生僻词）应被拦截
+  assert.equal(isTrusted(mk('i', 0.94)), false);
+  assert.equal(isTrusted(mk('q', 0.88)), false);
+  assert.equal(isTrusted(mk('X', 0.91)), false);
+  assert.equal(isTrusted(mk('A', 0.26)), false);
+  assert.equal(isTrusted(mk('Roe', 0.26)), false);
+  assert.equal(isTrusted(mk('un', 0.84)), false);
+});
+
+void test('绘本专项修复：3字母粘连 isa、漏撇号 Youre、边缘切字 Nhat、语境冠词 q->a、断词拼合 Mak+ke 与双通道融合', () => {
+  assert.deepEqual(splitMergedOcrWord('isa', 0.94, lexicon), ['is', 'a']);
+  assert.equal(repairVisualConfusableWord('Nhat', 0.95, lexicon), 'What');
+  assert.equal(repairVisualConfusableWord('Youre', 0.76, lexicon), "You're");
+  assert.equal(repairVisualConfusableWord('Roview', 0.89, lexicon), 'Review');
+
+  const mkWord = (id: string, lineId: string, idx: number, text: string, bbox: PixelBox, conf = 0.9): OcrWord => ({
+    id,
+    text,
+    rawText: text,
+    confidence: conf,
+    quad: bboxToNormalizedQuad(bbox, 1000, 1000),
+    lineId,
+    indexInLine: idx,
+    lexiconHit: false,
+    bbox,
+  });
+
+  const raw: OcrWord[] = [
+    mkWord('l0-w0', 'l0', 0, 'Mak', { x0: 100, y0: 50, x1: 180, y1: 100 }, 0.75),
+    mkWord('l1-w0', 'l1', 0, 'ke', { x0: 182, y0: 52, x1: 230, y1: 100 }, 0.96),
+    mkWord('l2-w0', 'l2', 0, 'wearing', { x0: 100, y0: 200, x1: 240, y1: 240 }, 0.93),
+    mkWord('l2-w1', 'l2', 1, 'q', { x0: 255, y0: 200, x1: 280, y1: 240 }, 0.88),
+    mkWord('l3-w0', 'l3', 0, 'isa', { x0: 100, y0: 300, x1: 160, y1: 335 }, 0.94),
+  ];
+
+  const refined = refineOcrWords(raw, lexicon, { width: 1000, height: 1000 });
+  assert.deepEqual(
+    refined.map((w) => w.text),
+    ['Make', 'wearing', 'a', 'is', 'a'],
+  );
+
+  // 双通道融合：用更完整的核心词 Have(96) 替换残词 ave(95)，补入气泡新词 big(95)，并去重重叠词
+  const p1: OcrWord[] = [
+    { ...mkWord('l0-w0', 'l0', 0, 'ave', { x0: 120, y0: 50, x1: 200, y1: 100 }, 0.95), lexiconHit: true },
+    { ...mkWord('l0-w1', 'l0', 1, 'What', { x0: 10, y0: 50, x1: 90, y1: 100 }, 0.93), lexiconHit: true },
+  ];
+  const p2: OcrWord[] = [
+    { ...mkWord('s0-w0', 's0', 0, 'Have', { x0: 105, y0: 50, x1: 202, y1: 100 }, 0.96), lexiconHit: true },
+    { ...mkWord('s0-w1', 's0', 1, 'What', { x0: 15, y0: 52, x1: 95, y1: 102 }, 0.95), lexiconHit: true },
+    { ...mkWord('s1-w0', 's1', 0, 'big', { x0: 100, y0: 780, x1: 160, y1: 820 }, 0.95), lexiconHit: true },
+  ];
+  const p2Lines: OcrLine[] = [
+    { id: 's1', text: 'big', confidence: 0.95, quad: bboxToNormalizedQuad({ x0: 100, y0: 780, x1: 160, y1: 820 }, 1000, 1000) },
+  ];
+  const fused = mergeOcrPasses(p1, [], p2, p2Lines, isTrusted);
+  assert.deepEqual(
+    fused.words.map((w) => w.text),
+    ['Have', 'What', 'big'],
+  );
+});
+
+void test('绘本插图检测与双页/重复句型断句隔离', () => {
+  const w = 120;
+  const h = 120;
+  const bw = new Uint8ClampedArray(w * h * 4).fill(245);
+  assert.equal(detectIllustratedPage(bw, w, h), false);
+
+  const color = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < color.length; i += 4) {
+    color[i] = 220;
+    color[i + 1] = 80;
+    color[i + 2] = 40;
+    color[i + 3] = 255;
+  }
+  assert.equal(detectIllustratedPage(color, w, h), true);
+
+  // 多行重复绘本句型 "My shoe has" 不应误合并成一句，且不跨双页大间距合并
+  const mk = (id: string, lineId: string, idx: number, text: string, x0: number, y0: number, x1: number, y1: number): OcrWord => ({
+    id,
+    text,
+    rawText: text,
+    confidence: 0.95,
+    quad: [
+      { x: x0, y: y0 },
+      { x: x1, y: y0 },
+      { x: x1, y: y1 },
+      { x: x0, y: y1 },
+    ],
+    lineId,
+    indexInLine: idx,
+    lexiconHit: true,
+    bbox: { x0: x0 * 1000, y0: y0 * 1000, x1: x1 * 1000, y1: y1 * 1000 },
+  });
+
+  const spreadWords: OcrWord[] = [
+    mk('l0-w0', 'l0', 0, 'My', 0.6, 0.7, 0.64, 0.74),
+    mk('l0-w1', 'l0', 1, 'shoe', 0.65, 0.7, 0.71, 0.74),
+    mk('l0-w2', 'l0', 2, 'has', 0.72, 0.7, 0.77, 0.74),
+    mk('l1-w0', 'l1', 0, 'My', 0.6, 0.77, 0.64, 0.81),
+    mk('l1-w1', 'l1', 1, 'shoe', 0.65, 0.77, 0.71, 0.81),
+    mk('l1-w2', 'l1', 2, 'has', 0.72, 0.77, 0.77, 0.81),
+    mk('l1-w3', 'l1', 3, 'a', 0.78, 0.77, 0.8, 0.81),
+  ];
+  const sentences = buildSentences(spreadWords, [], isTrusted);
+  assert.deepEqual(
+    sentences.filter((s) => s.trusted).map((s) => s.text),
+    ['My shoe has.', 'My shoe has a.'],
+  );
 });
 
 void test('preprocess 几何缩放对小图适度放大并加白边，局部背景归一化可把反白标题与黄色描边字转黑底白字', () => {

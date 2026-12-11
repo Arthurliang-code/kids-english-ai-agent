@@ -66,7 +66,7 @@ interface DirectCoreSession {
 }
 
 interface WorkerSession {
-  runRecognize: (imageBytes: Uint8Array, timeoutMs: number) => Promise<RawRecognizeData>;
+  runRecognize: (imageBytes: Uint8Array, timeoutMs: number, psm?: string) => Promise<RawRecognizeData>;
   terminate: () => void;
 }
 
@@ -87,6 +87,7 @@ const DIRECT_WORKER_INIT_TIMEOUT_MS = 15_000;
 const DIRECT_MAIN_INIT_TIMEOUT_MS = 25_000;
 const RECOGNIZE_TIMEOUT_MS = 30_000;
 const SPARSE_TEXT_PSM = '11';
+const AUTO_LAYOUT_PSM = '3';
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -257,13 +258,37 @@ export class TesseractEngine implements OcrEngine {
       const imageBytes = resolveInputImageBytes(input);
       const started = performance.now();
       let data: RawRecognizeData;
+      let secondaryData: RawRecognizeData | null = null;
       try {
         if (this.workerSession) {
-          data = await this.workerSession.runRecognize(imageBytes, RECOGNIZE_TIMEOUT_MS);
+          data = await this.workerSession.runRecognize(imageBytes, RECOGNIZE_TIMEOUT_MS, SPARSE_TEXT_PSM);
+          if (input.secondaryImageBytes) {
+            try {
+              secondaryData = await this.workerSession.runRecognize(
+                input.secondaryImageBytes,
+                Math.min(RECOGNIZE_TIMEOUT_MS, 12_000),
+                AUTO_LAYOUT_PSM,
+              );
+            } catch {
+              // 辅助互补扫描失败不影响主扫描结果
+              secondaryData = null;
+            }
+          }
         } else {
           this.progressListener?.({ status: 'recognizing text', progress: 0 });
           await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          data = this.recognizeWithDirectSession(this.directSession!, imageBytes);
+          data = this.recognizeWithDirectSession(this.directSession!, imageBytes, SPARSE_TEXT_PSM);
+          if (input.secondaryImageBytes) {
+            try {
+              secondaryData = this.recognizeWithDirectSession(
+                this.directSession!,
+                input.secondaryImageBytes,
+                AUTO_LAYOUT_PSM,
+              );
+            } catch {
+              secondaryData = null;
+            }
+          }
         }
       } catch (error) {
         await this.dispose();
@@ -271,61 +296,68 @@ export class TesseractEngine implements OcrEngine {
       }
       const recognizeMs = performance.now() - started;
 
-      const words: OcrWord[] = [];
-      const lines: OcrLine[] = [];
-      let filteredCount = 0;
+      const extractPass = (rawData: RawRecognizeData, linePrefix: string) => {
+        const passWords: OcrWord[] = [];
+        const passLines: OcrLine[] = [];
+        let passFiltered = 0;
 
-      for (const block of data.blocks ?? []) {
-        for (const paragraph of block.paragraphs) {
-          for (const line of paragraph.lines) {
-            const lineId = `l${lines.length}`;
-            let indexInLine = 0;
+        for (const block of rawData.blocks ?? []) {
+          for (const paragraph of block.paragraphs) {
+            for (const line of paragraph.lines) {
+              const lineId = `${linePrefix}${passLines.length}`;
+              let indexInLine = 0;
 
-            lines.push({
-              id: lineId,
-              text: line.text,
-              confidence: line.confidence / 100,
-              quad: toNormalizedQuad(line.bbox, width, height, contentBounds),
-            });
+              passLines.push({
+                id: lineId,
+                text: line.text,
+                confidence: line.confidence / 100,
+                quad: toNormalizedQuad(line.bbox, width, height, contentBounds),
+              });
 
-            for (let wi = 0; wi < line.words.length; wi += 1) {
-              const word = line.words[wi]!;
-              const nextWord = line.words[wi + 1];
-              const conf = Math.max(0, Math.min(1, word.confidence / 100));
-              const pieces = splitRawOcrToken(word.text, word.bbox, nextWord?.text, conf);
+              for (let wi = 0; wi < line.words.length; wi += 1) {
+                const word = line.words[wi]!;
+                const nextWord = line.words[wi + 1];
+                const conf = Math.max(0, Math.min(1, word.confidence / 100));
+                const pieces = splitRawOcrToken(word.text, word.bbox, nextWord?.text, conf);
 
-              if (pieces.length === 0) {
-                if (word.text.trim().length > 0) filteredCount += 1;
-                continue;
-              }
+                if (pieces.length === 0) {
+                  if (word.text.trim().length > 0) passFiltered += 1;
+                  continue;
+                }
 
-              for (const piece of pieces) {
-                words.push({
-                  id: `${lineId}-w${indexInLine}`,
-                  text: piece.text,
-                  rawText: piece.rawText,
-                  confidence: conf,
-                  quad: toNormalizedQuad(piece.bbox, width, height, contentBounds),
-                  lineId,
-                  indexInLine,
-                  lexiconHit: false,
-                  bbox: piece.bbox,
-                });
-                indexInLine += 1;
+                for (const piece of pieces) {
+                  passWords.push({
+                    id: `${lineId}-w${indexInLine}`,
+                    text: piece.text,
+                    rawText: piece.rawText,
+                    confidence: conf,
+                    quad: toNormalizedQuad(piece.bbox, width, height, contentBounds),
+                    lineId,
+                    indexInLine,
+                    lexiconHit: false,
+                    bbox: piece.bbox,
+                  });
+                  indexInLine += 1;
+                }
               }
             }
           }
         }
-      }
+        return { words: passWords, lines: passLines, filteredCount: passFiltered };
+      };
+
+      const primary = extractPass(data, 'l');
+      const secondary = secondaryData ? extractPass(secondaryData, 's') : null;
 
       const result: OcrResult = {
         engine: this.id,
         engineVersion: data.version,
-        words,
-        lines,
+        words: primary.words,
+        lines: primary.lines,
+        ...(secondary ? { secondaryPass: { words: secondary.words, lines: secondary.lines } } : {}),
         rawText: data.text,
         image: { width, height },
-        filteredCount,
+        filteredCount: primary.filteredCount,
       };
 
       return { result, recognizeMs, initMs };
@@ -359,7 +391,9 @@ export class TesseractEngine implements OcrEngine {
   private recognizeWithDirectSession(
     session: DirectCoreSession,
     imageBytes: Uint8Array,
+    psm = SPARSE_TEXT_PSM,
   ): RawRecognizeData {
+    session.api.SetVariable('tessedit_pageseg_mode', psm);
     session.tessModule.FS.writeFile('/input', imageBytes);
     try {
       const setRes = session.api.SetImageFile(1, 0);
@@ -396,7 +430,7 @@ export class TesseractEngine implements OcrEngine {
       throw new Error('no-worker-api');
     }
 
-    const worker = new Worker(`${ASSET_BASE}/direct-worker.js?v=1`);
+    const worker = new Worker(`${ASSET_BASE}/direct-worker.js?v=2`);
     let jobCounter = 0;
     let disposed = false;
     const pending = new Map<
@@ -483,8 +517,8 @@ export class TesseractEngine implements OcrEngine {
       this.progressListener?.({ status: 'initializing tesseract', progress: 0 });
       await callWorker({ type: 'init', coreBytes, trainedData }, timeoutMs, 'Worker 初始化超时');
       return {
-        runRecognize: async (imageBytes: Uint8Array, recTimeoutMs: number) => {
-          const data = await callWorker({ type: 'recognize', imageBytes }, recTimeoutMs, 'OCR 识别超时');
+        runRecognize: async (imageBytes: Uint8Array, recTimeoutMs: number, psm = SPARSE_TEXT_PSM) => {
+          const data = await callWorker({ type: 'recognize', imageBytes, psm }, recTimeoutMs, 'OCR 识别超时');
           if (!data) throw new Error('OCR Worker 未返回识别结果');
           return data;
         },
