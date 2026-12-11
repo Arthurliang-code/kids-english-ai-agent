@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { OcrResult, OcrSentence, OcrWord } from '@kea/shared-types';
 import { pretranslatePageBatch } from '../../content/translate';
 import { loadZhDict } from '../../content/zh-dict';
-import { loadLexicon, lookupWord } from '../../domain/lexicon';
+import { loadLexicon } from '../../domain/lexicon';
+import { refineOcrWords } from '../../domain/ocr-postprocess';
 import { buildSentences, findSentenceForWord } from '../../domain/sentence';
 import { isTrusted } from '../../platform/core/classify';
 import type { OcrEngine } from '../../platform/core/types';
@@ -31,7 +32,7 @@ interface Source {
   fromObjectUrl: boolean;
 }
 
-const OCR_MAX_EDGE = 1600;
+const OCR_MAX_EDGE = 1920;
 
 export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }) {
   const [source, setSource] = useState<Source | null>(null);
@@ -96,7 +97,7 @@ export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }
       setScanLabel('正在启动认字引擎…');
       const engine = (engineRef.current ??= new TesseractEngine());
       const run = await engine.run(
-        { canvas: pre.canvas, imageBytes: pre.imageBytes },
+        { canvas: pre.canvas, imageBytes: pre.imageBytes, contentBounds: pre.contentBounds },
         (progress) => {
           if (id !== runId.current) return;
           const pct = Math.round(progress.progress * 100);
@@ -124,10 +125,7 @@ export function OcrLab({ onApplyUpdate }: { onApplyUpdate: (() => void) | null }
       ]);
       if (id !== runId.current) return;
 
-      const words = run.result.words.map((word) => ({
-        ...word,
-        lexiconHit: lookupWord(lexicon, word.text),
-      }));
+      const words = refineOcrWords(run.result.words, lexicon, run.result.image, pre.contentBounds);
       const sentences = buildSentences(words, run.result.lines, isTrusted);
       setResult({ ...run.result, words, sentences });
       setStatus('done');

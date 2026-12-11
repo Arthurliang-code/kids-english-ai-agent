@@ -28,13 +28,50 @@ export interface WordSummary {
   suspicious: number;
 }
 
+const COMMON_TWO_LETTER_WORDS = new Set([
+  'am', 'an', 'as', 'at', 'be', 'by', 'do', 'go', 'he', 'hi', 'if', 'in', 'is', 'it',
+  'me', 'my', 'no', 'of', 'oh', 'ok', 'on', 'or', 'ox', 'so', 'to', 'tv', 'uk', 'up',
+  'us', 'we', 'pe', 'cd', 'id', 'mr', 'ms', 'dr',
+]);
+
+const KNOWN_ACRONYMS = /^(TV|PE|OK|UK|US|USA|CD|DVD|ID|IT)$/;
+
 export function isSuspicious(word: OcrWord): boolean {
   return !word.lexiconHit || bandOf(word.confidence) !== 'high';
 }
 
-/** 可教学词：命中词库，才允许展示和发音 */
+/**
+ * 可教学词：必须命中词库，同时拦截明显由中文笔画/噪点误识出的伪英文词
+ * （例如置信度极低 < 0.20、低置信全大写汉字乱码、大小写倒置碎片、低置信生僻双字母）。
+ */
 export function isTrusted(word: OcrWord): boolean {
-  return word.lexiconHit;
+  if (!word.lexiconHit) return false;
+  if (word.confidence < 0.2) return false;
+
+  const text = word.text;
+  const lower = text.toLowerCase();
+
+  // 单字母仅允许 a / I（或高置信选项字母，避免把中文噪点 N/k 当词）
+  if (text.length === 1 && lower !== 'a' && lower !== 'i' && word.confidence < 0.8) {
+    return false;
+  }
+
+  // 全大写非缩略词：汉字误识多呈全大写低置信块（真实标题全大写置信通常 >= 0.65）
+  if (text.length >= 2 && /^[A-Z]+$/.test(text) && !KNOWN_ACRONYMS.test(text) && word.confidence < 0.62) {
+    return false;
+  }
+
+  // 异常大小写倒置（如 iE、aB），非 iPad/iPhone 等常见专名且置信不高时丢弃
+  if (/[a-z][A-Z]/.test(text) && !/^i(Pad|Phone|OS|Mac|Pod)/.test(text) && word.confidence < 0.72) {
+    return false;
+  }
+
+  // 双字母若不在日常常用双字母词内，要求高置信才放行（屏蔽 wa/fi/ER/EA/RE/TE/Wo 等汉字碎片）
+  if (text.length === 2 && !COMMON_TWO_LETTER_WORDS.has(lower) && word.confidence < 0.78) {
+    return false;
+  }
+
+  return true;
 }
 
 export function summarizeWords(words: OcrWord[]): WordSummary {

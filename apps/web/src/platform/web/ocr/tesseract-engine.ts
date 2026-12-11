@@ -1,6 +1,7 @@
-import type { OcrLine, OcrResult, OcrWord, PixelBox, Quad } from '@kea/shared-types';
+import type { OcrLine, OcrResult, OcrWord, PixelBox } from '@kea/shared-types';
 import type { OcrEngine, OcrEngineProgress, OcrEngineRun, OcrInput } from '../../core/types';
-import { normalizeEnglishToken, recoverPronounI } from '../../../domain/text';
+import { bboxToNormalizedQuad } from '../../../domain/ocr-postprocess';
+import { splitRawOcrToken } from '../../../domain/text';
 import {
   buildCoreMirrorUrls,
   buildTrainedDataMirrorUrls,
@@ -103,17 +104,13 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
   });
 }
 
-function rectToQuad(box: PixelBox, width: number, height: number): Quad {
-  const x0 = box.x0 / width;
-  const y0 = box.y0 / height;
-  const x1 = box.x1 / width;
-  const y1 = box.y1 / height;
-  return [
-    { x: x0, y: y0 },
-    { x: x1, y: y0 },
-    { x: x1, y: y1 },
-    { x: x0, y: y1 },
-  ];
+function toNormalizedQuad(
+  box: PixelBox,
+  width: number,
+  height: number,
+  contentBounds?: OcrInput['contentBounds'],
+) {
+  return bboxToNormalizedQuad(box, width, height, contentBounds);
 }
 
 function validateCoreBytes(bytes: Uint8Array): boolean {
@@ -256,6 +253,7 @@ export class TesseractEngine implements OcrEngine {
       }
 
       const { width, height } = input.canvas;
+      const contentBounds = input.contentBounds;
       const imageBytes = resolveInputImageBytes(input);
       const started = performance.now();
       let data: RawRecognizeData;
@@ -287,37 +285,34 @@ export class TesseractEngine implements OcrEngine {
               id: lineId,
               text: line.text,
               confidence: line.confidence / 100,
-              quad: rectToQuad(line.bbox, width, height),
+              quad: toNormalizedQuad(line.bbox, width, height, contentBounds),
             });
 
             for (let wi = 0; wi < line.words.length; wi += 1) {
               const word = line.words[wi]!;
               const nextWord = line.words[wi + 1];
-              let normalized = normalizeEnglishToken(word.text);
-              let rawText = word.text.trim();
+              const conf = Math.max(0, Math.min(1, word.confidence / 100));
+              const pieces = splitRawOcrToken(word.text, word.bbox, nextWord?.text, conf);
 
-              if (!normalized && recoverPronounI(word.text, nextWord?.text)) {
-                normalized = 'I';
-                rawText = 'I';
-              }
-
-              if (!normalized) {
+              if (pieces.length === 0) {
                 if (word.text.trim().length > 0) filteredCount += 1;
                 continue;
               }
 
-              words.push({
-                id: `${lineId}-w${indexInLine}`,
-                text: normalized,
-                rawText,
-                confidence: Math.max(0, Math.min(1, word.confidence / 100)),
-                quad: rectToQuad(word.bbox, width, height),
-                lineId,
-                indexInLine,
-                lexiconHit: false,
-                bbox: word.bbox,
-              });
-              indexInLine += 1;
+              for (const piece of pieces) {
+                words.push({
+                  id: `${lineId}-w${indexInLine}`,
+                  text: piece.text,
+                  rawText: piece.rawText,
+                  confidence: conf,
+                  quad: toNormalizedQuad(piece.bbox, width, height, contentBounds),
+                  lineId,
+                  indexInLine,
+                  lexiconHit: false,
+                  bbox: piece.bbox,
+                });
+                indexInLine += 1;
+              }
             }
           }
         }

@@ -11,6 +11,13 @@ export interface OcrInput {
   canvas: HTMLCanvasElement;
   /** 已编码的轻量 JPEG 字节流，直传 Worker 避免触发默认的无损 PNG 压缩 */
   imageBytes?: Uint8Array;
+  /** 预处理加白边后的有效内容区坐标，用于把词框精确映回原图 0–1 归一化坐标 */
+  contentBounds?: {
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+  };
 }
 
 export interface OcrEngineRun {
